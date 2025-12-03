@@ -5,22 +5,40 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/charmbracelet/bubbles/list"
 	"github.com/q-sw/cli/internal/utils"
 	"github.com/spf13/viper"
 )
+
+var listSelectorFunc = utils.List
+var fetchFilesFunc = utils.FetchFiles
+
+// SetListSelector allows replacing the list selector for testing purposes.
+func SetListSelector(selector func([]list.Item) string) func([]list.Item) string {
+	original := listSelectorFunc
+	listSelectorFunc = selector
+	return original
+}
+
+// SetFetchFilesFunc allows replacing the fetch files function for testing purposes.
+func SetFetchFilesFunc(fetcher func(string) ([]list.Item, error)) func(string) ([]list.Item, error) {
+	original := fetchFilesFunc
+	fetchFilesFunc = fetcher
+	return original
+}
 
 func Connect(connectionName string) (string, error) {
 	var choice string
 
 	if connectionName == "" {
-		configs, err := utils.FetchFiles("vpnConfigPath")
+		configs, err := fetchFilesFunc("vpnConfigPath")
 		if err != nil {
 			return "", err
 		}
 		if len(configs) == 0 {
 			return "", fmt.Errorf("no VPN configurations found in %s", viper.GetString("vpnConfigPath"))
 		}
-		choice = utils.List(configs)
+		choice = listSelectorFunc(configs)
 	} else {
 		choice = connectionName
 	}
