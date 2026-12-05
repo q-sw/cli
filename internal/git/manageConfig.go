@@ -5,9 +5,19 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/charmbracelet/bubbles/list"
 	"github.com/q-sw/cli/internal/utils"
 	"github.com/spf13/viper"
 )
+
+var listSelectorFunc = utils.List
+
+// SetListSelectorFunc allows overriding utils.List in tests.
+func SetListSelectorFunc(f func([]list.Item) string) func([]list.Item) string {
+	old := listSelectorFunc
+	listSelectorFunc = f
+	return old
+}
 
 func SwitchConfig(configName string) error {
 	configs, err := utils.FetchFiles("gitConfigPath")
@@ -23,7 +33,7 @@ func SwitchConfig(configName string) error {
 
 	var choice string
 	if configName == "" {
-		choice = filepath.Join(configPath, utils.List(configs))
+		choice = filepath.Join(configPath, listSelectorFunc(configs))
 
 	} else {
 		choice = filepath.Join(configPath, configName)
