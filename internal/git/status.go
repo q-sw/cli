@@ -4,11 +4,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/fatih/color"
-	"github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/q-sw/cli/internal/utils"
 	"github.com/spf13/viper"
 )
 
@@ -29,14 +29,15 @@ func GetDevStatus(showChange, showBranch, showAllBranches bool) {
 
 	for _, i := range t {
 		toCheck := i.(map[string]any)
+		path := filepath.Join(m, toCheck["path"].(string))
 
 		if toCheck["is_repo"] == true {
-			path := m + "/" + toCheck["path"].(string)
-			getRepoStatus(path, showChange)
+			for _, repoPath := range resolveRepoPaths(path) {
+				getRepoStatus(repoPath, showChange)
+			}
 			continue
 		}
 
-		path := m + "/" + toCheck["path"].(string)
 		dir, err := os.ReadDir(path)
 		if err != nil {
 			log.Printf("error during read Directory at path %v with error: %v", path, err)
@@ -44,112 +45,155 @@ func GetDevStatus(showChange, showBranch, showAllBranches bool) {
 		}
 
 		for _, d := range dir {
-			dirName := d.Name()
-			fullPath := path + "/" + dirName
-			getRepoStatus(fullPath, showChange)
-			listLocalBranch(fullPath, showBranch, showAllBranches)
+			if !d.IsDir() {
+				continue
+			}
+			fullPath := filepath.Join(path, d.Name())
+			for _, repoPath := range resolveRepoPaths(fullPath) {
+				if getRepoStatus(repoPath, showChange) {
+					listLocalBranch(repoPath, showBranch, showAllBranches)
+				}
+			}
 		}
 	}
 }
 
-func getRepoStatus(repoPath string, verbose bool) {
-	repo, err := git.PlainOpen(repoPath)
+// isBareContainer reports whether dirPath is a bare worktree container (has a .bare directory).
+func isBareContainer(dirPath string) bool {
+	info, err := os.Stat(filepath.Join(dirPath, ".bare"))
+	return err == nil && info.IsDir()
+}
 
+// resolveRepoPaths returns the worktree paths inside a bare container, or dirPath itself for a regular repo.
+func resolveRepoPaths(dirPath string) []string {
+	if !isBareContainer(dirPath) {
+		return []string{dirPath}
+	}
+	entries, err := os.ReadDir(dirPath)
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, entry := range entries {
+		if !entry.IsDir() || entry.Name() == ".bare" {
+			continue
+		}
+		paths = append(paths, filepath.Join(dirPath, entry.Name()))
+	}
+	return paths
+}
+
+func isGitWorktree(repoPath string) bool {
+	out, err := utils.Exec("git", "-C", repoPath, "rev-parse", "--is-inside-work-tree")
+	return err == nil && strings.TrimSpace(out) == "true"
+}
+
+func colorForStatus(code byte) func(a ...any) string {
+	switch code {
+	case '?', 'R', 'C':
+		return yellow
+	case 'M':
+		return cyan
+	case 'A':
+		return green
+	case 'D':
+		return red
+	case 'U':
+		return hiRed
+	case ' ':
+		return blue
+	default:
+		return yellow
+	}
+}
+
+func getRepoStatus(repoPath string, verbose bool) bool {
 	fmt.Println(repoPath)
-	if err != nil {
-		//fmt.Printf("%v is not a git repository \n\n", repoPath)
-		return
-	}
-	w, err := repo.Worktree()
-	if err != nil {
-		log.Printf("error during open git Worktree %v with error %v \n\n", repoPath, err)
+	if !isGitWorktree(repoPath) {
+		return false
 	}
 
-	status, err := w.Status()
+	out, err := utils.Exec("git", "-C", repoPath, "status", "--porcelain")
 	if err != nil {
-		log.Printf("error during  git status Worktree %v with error %v \n\n", repoPath, err)
+		log.Printf("error during git status %v with error %v \n\n", repoPath, err)
+		return false
 	}
 
-	if status.IsClean() {
+	trimmed := strings.TrimRight(out, "\r\n")
+	if trimmed == "" {
 		fmt.Println(boldGreen("The repo is clean"))
 		fmt.Println()
-	} else {
-		fmt.Println(hiRed("The repo is not clean"))
-		fmt.Println()
+		return true
 	}
+
+	fmt.Println(hiRed("The repo is not clean"))
+	fmt.Println()
+
 	if verbose {
-		for k, v := range status {
-			switch {
-			case v.Worktree == git.StatusCode('?'):
-				r := string(v.Worktree) + " " + k
-				fmt.Println(yellow(r))
-			case v.Worktree == git.StatusCode('M'):
-				r := string(v.Worktree) + " " + k
-				fmt.Println(cyan(r))
-			case v.Worktree == git.StatusCode('A'):
-				r := string(v.Worktree) + " " + k
-				fmt.Println(green(r))
-			case v.Worktree == git.StatusCode('D'):
-				r := string(v.Worktree) + " " + k
-				fmt.Println(red(r))
-			case v.Worktree == git.StatusCode('R'):
-				r := string(v.Worktree) + " " + k
-				fmt.Println(yellow(r))
-			case v.Worktree == git.StatusCode('C'):
-				r := string(v.Worktree) + " " + k
-				fmt.Println(yellow(r))
-			case v.Worktree == git.StatusCode('U'):
-				r := string(v.Worktree) + " " + k
-				fmt.Println(hiRed(r))
-			case v.Worktree == git.StatusCode(' '):
-				r := string(v.Worktree) + " " + k
-				fmt.Println(blue(r))
+		for _, line := range strings.Split(trimmed, "\n") {
+			if len(line) < 4 {
+				continue
 			}
+			code := line[1]
+			if code == ' ' {
+				code = line[0]
+			}
+			file := line[3:]
+			display := string(line[1]) + " " + file
+			if line[1] == ' ' {
+				display = string(line[0]) + " " + file
+			}
+			fmt.Println(colorForStatus(code)(display))
 		}
 		fmt.Println()
 	}
+	return true
 }
 
 func listLocalBranch(repoPath string, showBranch, showAllBranches bool) {
-
-	repo, err := git.PlainOpen(repoPath)
-
-	if err != nil {
-		log.Printf("%v is not a git repository \n\n", repoPath)
+	if !showBranch && !showAllBranches {
+		fmt.Println()
 		return
 	}
-	head, err := repo.Head()
-	if err != nil {
-		log.Println("error to get HEAD")
-	}
+
 	if showBranch {
-		fmt.Println(green(fmt.Sprintf("Attach on branch: %v", head.Name().String())))
-	}
-
-	refs, err := repo.References()
-	if err != nil {
-		log.Println("error to get ref")
-	}
-
-	var remote []string
-	var local []string
-
-	err = refs.ForEach(func(r *plumbing.Reference) error {
-		if r.Name().IsRemote() {
-			b := strings.Split(string(r.Name().Short()), "/")
-			if b[1] != "HEAD" {
-				remote = append(remote, b[1])
-			}
-		} else if r.Name().IsBranch() {
-			local = append(local, string(r.Name().Short()))
+		out, err := utils.Exec("git", "-C", repoPath, "symbolic-ref", "-q", "HEAD")
+		if err != nil {
+			out, err = utils.Exec("git", "-C", repoPath, "rev-parse", "--abbrev-ref", "HEAD")
 		}
-		return nil
-	})
-	if err != nil {
-		log.Println("error during refs.ForEach:", err)
+		if err != nil {
+			log.Println("error to get HEAD")
+		} else {
+			fmt.Println(green(fmt.Sprintf("Attach on branch: %v", strings.TrimSpace(out))))
+		}
 	}
 
 	if showAllBranches {
+		var remote, local []string
+
+		if out, err := utils.Exec("git", "-C", repoPath, "for-each-ref", "--format=%(refname:short)", "refs/remotes"); err != nil {
+			log.Println("error to get remote refs")
+		} else {
+			for _, ref := range strings.Split(strings.TrimSpace(out), "\n") {
+				if ref == "" {
+					continue
+				}
+				if _, branch, ok := strings.Cut(ref, "/"); ok && branch != "HEAD" {
+					remote = append(remote, branch)
+				}
+			}
+		}
+
+		if out, err := utils.Exec("git", "-C", repoPath, "for-each-ref", "--format=%(refname:short)", "refs/heads"); err != nil {
+			log.Println("error to get local refs")
+		} else {
+			for _, ref := range strings.Split(strings.TrimSpace(out), "\n") {
+				if ref != "" {
+					local = append(local, ref)
+				}
+			}
+		}
+
 		fmt.Printf("Remote: %v\n", remote)
 		fmt.Printf("Local: %v\n", local)
 	}
