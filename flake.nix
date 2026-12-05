@@ -23,6 +23,7 @@
         devShells.default = pkgs.mkShell {
           buildInputs = with pkgs;[
             go
+            gotools
             golangci-lint
             golangci-lint-langserver
             pre-commit
